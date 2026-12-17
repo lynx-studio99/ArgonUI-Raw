@@ -139,15 +139,287 @@ end
 return Registry
 
 end)()
+local __argonBanner=(function()
+-- Full-width rows use the same scroll coordinates as ordinary controls.
+local Banner={}
+local xy,rgb=UDim2.fromOffset,Color3.fromHex
+local medium,bold=Enum.FontWeight.Medium,Enum.FontWeight.SemiBold
+local function finite(n) return type(n)=="number" and math.abs(n)<math.huge end
+local function portrait(v) return type(v)=="boolean" or (type(v)=="string" and v~="") end
+local function accent(v) return v==nil or typeof(v)=="Color3" end
+
+function Banner.prepare(kind,input)
+    local o=table.clone(input)
+    local personal=kind=="Welcome"
+    if o.Name==nil then o.Name=personal and "Session summary" or "Banner" end
+    if o.Title==nil then o.Title=personal and "Welcome back" or o.Text or input.Name or "" end
+    for _,key in ipairs({"Title","Subtitle","Description"}) do
+        assert(o[key]==nil or type(o[key])=="string",key.." must be a string")
+    end
+    for _,key in ipairs({"DisplayName","Avatar","SessionTime","ConnectionStatus","Username","Wave"}) do
+        if o[key]==nil then o[key]=key=="Wave" or (personal and key~="Username") end
+        assert(type(o[key])=="boolean" or ((key=="DisplayName" or key=="Avatar") and portrait(o[key])),
+            "Invalid "..key)
+    end
+    assert(accent(o.AccentColor),"Expected a Color3 accent")
+    assert(o.Height==nil or finite(o.Height),"Expected numeric Height")
+    assert(o.Render==nil or type(o.Render)=="function","Expected a Render function")
+    assert(o.ContentHeight==nil or finite(o.ContentHeight),"Expected numeric ContentHeight")
+    assert(o.Title~="" or (o.Subtitle and o.Subtitle~="") or o.DisplayName or o.Avatar or o.Username
+        or o.SessionTime or o.ConnectionStatus or (o.Description and o.Description~="") or o.Render,
+        "Provide banner content")
+    return o
+end
+
+function Banner.mount(env,r,handle,list,o,live,layout)
+    local ui,box,label,icon=env.ui,env.box,env.label,env.icon
+    local row,player=r.row,env.player
+    local personal=r.kind=="Welcome"
+    local tint=box(env.backdrop,"Banner material",0,0,548,148,"182744")
+    tint.Visible=false
+    env.make("UIGradient",tint,{Rotation=15,Color=ColorSequence.new(rgb("bccbe9"),rgb("ffffff"))})
+    local function paint()
+        ui.tints[tint]={"hero","hero",o.AccentColor}
+        ui.paint(tint,false)
+    end
+    paint()
+    local gap,clip,crop,wave,motion,timer,release
+    local plate,image,initial,title,subtitle,description,user,clock,status,check,separator,slot
+    local contentHeight=o.Render and math.clamp(math.round(o.ContentHeight or 40),20,200) or 0
+    if o.DisplayName==true then o.DisplayName=player.DisplayName end
+    if o.Subtitle==nil then o.Subtitle=o.DisplayName or "" end
+    o.Description=o.Description or ""
+    local function ready()
+        initial.Visible=image.Image=="" or not image.IsLoaded
+    end
+    function r.refreshAvatar()
+        if not plate or not live() then return end
+        local auto=o.Avatar==true
+        local url=auto and (ui.avatar or "") or o.Avatar
+        if image.Image~=url then image.Image=url end
+        image.Position=auto and xy(-15,-23) or xy(0,0)
+        image.Size=auto and xy(114,114) or xy(84,84)
+        local name=auto and player.DisplayName or (o.Subtitle~="" and o.Subtitle or o.Title)
+        initial.Text=name:sub(1,(utf8.offset(name,2) or #name+1)-1)
+        ready()
+    end
+    local function avatar(y)
+        if not o.Avatar then
+            if plate then plate:Destroy() plate=nil image=nil initial=nil end
+            return
+        end
+        if not plate then
+            plate=box(row,"Portrait",26,y,84,84,"1b3556",24,3,"CanvasGroup")
+            env.polish(plate,.68)
+            image=box(plate,"Avatar",0,0,84,84,nil,nil,2,"ImageLabel")
+            image.ScaleType=Enum.ScaleType.Crop
+            initial=label(plate,"",0,0,84,84,29,"deebff",bold,Enum.TextXAlignment.Center)
+            image:GetPropertyChangedSignal("IsLoaded"):Connect(function()
+                if live() and image then ready() end
+            end)
+        end
+        plate.Position=xy(26,y)
+        r.refreshAvatar()
+    end
+    if o.SessionTime then
+        clock=label(row,"",0,0,205,20,12,"b1c6e3")
+        clock.Name="Session duration"
+    end
+    if o.ConnectionStatus then
+        check=icon(row,"check",0,0,14,14,"70edbd")
+        status=label(row,"Connected",0,0,76,20,12,"88e8c5",medium)
+        if clock then separator=box(row,"Separator",0,0,1,11,"405779") end
+    end
+    if o.Username then user=label(row,"@"..player.Name,0,0,180,20,12,"b1c6e3") end
+    if o.Render then
+        slot=box(row,"Custom content",26,0,496,contentHeight,nil,nil,4)
+        slot.ClipsDescendants=true
+    end
+    local function text(node,key,s,x,y,w,h,size,color,weight)
+        if s=="" then
+            if node then node:Destroy() end
+            return nil
+        end
+        node=node or label(row,s,x,y,w,h,size,color,weight)
+        node.Name=key node.Text=s node.Position=xy(x,y) node.Size=xy(w,h)
+        node.TextSize=size node.TextColor3=rgb(color)
+        node.FontFace=Font.new(env.font,weight)
+        return node
+    end
+    local function arrange()
+        local x=o.Avatar and 130 or 26
+        local width=522-x
+        local small=personal and o.Subtitle~=""
+        local titleH=o.Title=="" and 0 or (small and 20 or 38)
+        local subH=o.Subtitle=="" and 0 or (personal and 38 or 21)
+        local descH=o.Description~="" and 22 or 0
+        local metaH=(clock or status) and 28 or 0
+        local userH=user and 20 or 0
+        local block=titleH+subH+descH+metaH+userH
+        local extra=slot and contentHeight+12 or 0
+        local height=math.max(math.clamp(math.round(o.Height or 148),64,420),
+            math.max(block,o.Avatar and 84 or 0)+28+extra)
+        row.Size=xy(548,height)
+        local y=math.floor((height-extra-block)/2)-2
+        avatar(math.floor((height-extra-84)/2))
+        title=text(title,"Title",o.Title,x+(small and 1 or 0),y,width-(small and 1 or 0),titleH,
+            small and 14 or ui.tokens.type.hero,small and "d1e6ff" or "f5f9ff",small and medium or bold)
+        y+=titleH
+        subtitle=text(subtitle,"Subtitle",o.Subtitle,x,y,width,subH,
+            personal and ui.tokens.type.hero or 14,personal and "f5f9ff" or "d1e6ff",personal and bold or medium)
+        y+=subH
+        description=text(description,"Description",o.Description,x,y,width,descH,13,"c5d8ef",Enum.FontWeight.Regular)
+        y+=descH
+        if user then user.Position=xy(x,y) y+=20 end
+        y+=8
+        if status then
+            check.Position=xy(x,y+3)
+            status.Position=xy(check.Visible and x+19 or x,y)
+            if separator then separator.Position=xy(x+95,y+5) end
+        end
+        if clock then clock.Position=xy(status and x+107 or x,y) end
+        if slot then slot.Position=xy(26,height-contentHeight-14) end
+        if o.Wave and not crop then
+            crop=box(row,"Sweep",212,0,336,height)
+            crop.ClipsDescendants=true
+            wave=icon(crop,"wave",0,0,390,147)
+            env.make("UIGradient",wave,{Transparency=NumberSequence.new({
+                NumberSequenceKeypoint.new(0,1),NumberSequenceKeypoint.new(.32,.68),
+                NumberSequenceKeypoint.new(.88,.08),NumberSequenceKeypoint.new(1,.28)})})
+        end
+        if crop then
+            crop.Visible=o.Wave
+            crop.Position=xy(212,math.floor((height-148)/2))
+            crop.Size=xy(336,148)
+        end
+    end
+    local function tick()
+        local seconds=math.floor(os.clock()-ui.started)
+        clock.Text=string.format("%s  ·  %02d:%02d:%02d",env.context,math.floor(seconds/3600),
+            math.floor(seconds/60)%60,seconds%60)
+    end
+    local function schedule()
+        if not live() or not ui.banners[r] then return end
+        tick()
+        timer=task.delay(1,schedule)
+    end
+    local function animate(on)
+        if motion and not on then
+            motion:Cancel() motion:Destroy() motion=nil wave.Position=xy(0,0)
+        elseif on and env.tweenService and not motion then
+            local ok=pcall(function()
+                motion=env.tweenService:Create(wave,TweenInfo.new(5.8,Enum.EasingStyle.Sine,
+                    Enum.EasingDirection.InOut,-1,true),{Position=xy(-18,5)})
+                motion:Play()
+            end)
+            if not ok and motion then motion:Destroy() motion=nil end
+        end
+    end
+    function r.pause()
+        if timer then task.cancel(timer) timer=nil end
+        animate(false)
+    end
+    -- Clip the material to the scroll viewport without layering two glass fills.
+    function r.place(active,shown,y)
+        if not ui.banners[r] then return y end
+        if not active then
+            if gap then gap.Visible=false end
+            if clip then clip.Visible=false end
+            r.pause()
+            return y
+        end
+        local start=list.Position.Y.Offset
+        local top=start+row.Position.Y.Offset-list.CanvasPosition.Y
+        local height=row.Size.Y.Offset
+        local first,last=math.max(start,top),math.min(start+list.Size.Y.Offset,top+height)
+        local visible=first<last
+        if visible then
+            if first>y and not gap then
+                gap=env.themed(box(env.backdrop,"Workspace material",0,0,0,0,"161a22"),"main",1)
+            end
+            if gap then
+                gap.Position=xy(0,y)
+                gap.Size=UDim2.new(1,0,0,math.max(0,first-y))
+            end
+            if not clip then
+                clip=box(env.backdrop,"Banner viewport",0,0,0,0)
+                clip.ClipsDescendants=true
+                tint.Parent=clip
+            end
+            clip.Position=xy(0,first) clip.Size=UDim2.new(1,0,0,last-first)
+            tint.Position=xy(0,top-first) tint.Size=UDim2.new(1,0,0,height)
+            tint.Visible=true
+            y=last
+        end
+        if gap then gap.Visible=visible and gap.Size.Y.Offset>0 end
+        if clip then clip.Visible=visible end
+        if visible and shown then
+            if clock and not timer then schedule() end
+            animate(o.Wave and wave and wave.Visible and ui.state["Animate wave"] and not ui.state["Reduce motion"])
+        else r.pause() end
+        return y
+    end
+    function r.release()
+        if not ui.banners[r] then return end
+        ui.banners[r]=nil
+        r.pause()
+        for _,part in ipairs({tint,gap}) do
+            ui.tints[part]=nil env.stop(part) part:Destroy()
+        end
+        if clip then clip:Destroy() end
+        if release then
+            local ok,err=pcall(release)
+            if not ok then warn("[Argon] Banner cleanup failed: "..tostring(err)) end
+        end
+    end
+    ui.banners[r]=true
+    row.Destroying:Connect(r.release)
+    arrange()
+    if clock then tick() end
+    for _,key in ipairs({"Title","Subtitle","Description","Avatar","Height"}) do
+        handle["Set"..key]=function(_,value)
+            if not live() then return false end
+            if key=="Avatar" then
+                if not portrait(value) then return false end
+            elseif key=="Height" then
+                if not finite(value) then return false end
+            elseif type(value)~="string" then return false end
+            o[key]=value arrange() layout()
+            return true
+        end
+    end
+    function handle:SetAccentColor(value)
+        if not live() or not accent(value) then return false end
+        o.AccentColor=value paint()
+        return true
+    end
+    function handle:SetWaveEnabled(value)
+        if not live() or type(value)~="boolean" then return false end
+        o.Wave=value arrange() ui.sync()
+        return true
+    end
+    function handle:GetValue() if live() then return o.Title end end
+    handle.Get=handle.GetValue handle.SetValue=handle.SetTitle handle.Set=handle.SetTitle
+    if slot then
+        local ok,result=pcall(o.Render,slot)
+        if ok and type(result)=="function" then
+            if ui.banners[r] then release=result else pcall(result) end
+        elseif not ok then warn("[Argon] Banner render failed: "..tostring(result)) end
+    end
+end
+return Banner
+
+end)()
 local __argonComponents=(function()
 -- Row instances own all of their input signals. Shared value subscriptions are
 -- detached explicitly because a second view of the same key can outlive a row.
+local Banner=__argonBanner
 local Registry=__argonRegistry
 local xy,rgb=UDim2.fromOffset,Color3.fromHex
 local medium=Enum.FontWeight.Medium
 local kinds={"Button","Toggle","Slider","Dropdown","MultiSelect","Input","Keybind","Checkbox",
-    "ColorPicker","ProgressBar","Badge","Label","Paragraph","Divider","Section","Container"}
-local simple={Container=96,Label=36,Section=36,Divider=15,Paragraph=64}
+    "ColorPicker","ProgressBar","Badge","Label","Paragraph","Divider","Section","Container","Welcome","Banner"}
+local simple={Welcome=148,Banner=148,Container=96,Label=36,Section=36,Divider=15,Paragraph=64}
 local function prepare(k,o,key,name)
     local d,values=o.Default,o.Options
     if k=="Toggle" or k=="Checkbox" then
@@ -187,16 +459,31 @@ return function(env,entry,tabApi,list,widgets)
             if a.order==b.order then return a.id<b.id end
             return a.order<b.order
         end)
-        local y=0
+        local y,first=0,nil
+        if entry.banners then table.clear(entry.banners) end
         for _,r in ipairs(rows) do
+            if r.place then
+                entry.banners=entry.banners or {}
+                table.insert(entry.banners,r)
+            end
             r.row.Visible=not r.hidden
             if not r.hidden then
+                first=first or r
                 if r.line then r.line.Visible=y>0 end
-                r.row.Position=xy(26,y)
+                r.row.Position=xy(r.place and 0 or 26,y)
                 y+=r.row.Size.Y.Offset
             end
         end
+        if entry.banners then
+            entry.header(first and first.place~=nil)
+        end
         list.CanvasSize=xy(0,y)
+        if entry.banners then
+            local limit=math.max(0,y-list.Size.Y.Offset)
+            if list.CanvasPosition.Y>limit then list.CanvasPosition=Vector2.new(0,limit) end
+            if #entry.banners==0 then entry.banners=nil end
+            ui.sync()
+        end
     end
     function tabApi:Reset()
         if ui.closed or entry.dead then return false end
@@ -210,6 +497,8 @@ return function(env,entry,tabApi,list,widgets)
         assert(not ui.closed and not entry.dead,"Tab is destroyed")
         if type(o)=="string" then o={Name=o} end
         o=o or {}
+        local banner=k=="Welcome" or k=="Banner"
+        if banner then o=Banner.prepare(k,o) end
         local name=o.Name or o.Text or k
         local key=o.Flag or o.Id or name
         assert(type(key)=="string" and key~="" and type(name)=="string","Expected component name or key")
@@ -248,7 +537,7 @@ return function(env,entry,tabApi,list,widgets)
         r.id=id r.order=o.Order or id
         local h=simple[k] or 64
         if k=="Container" then h=math.clamp(tonumber(o.Height) or h,24,320) end
-        local row=box(list,name,26,0,496,h,nil,6)
+        local row=box(list,name,banner and 0 or 26,0,banner and 548 or 496,h,nil,banner and 0 or 6)
         r.row=row widgets[id]=row
         table.insert(rows,r)
         local control={Instance=row}
@@ -260,7 +549,9 @@ return function(env,entry,tabApi,list,widgets)
             description.Text=r[3] description.Visible=r[3]~=""
             textNode.Position=xy(textNode.Position.X.Offset,description.Visible and 12 or 21)
         end
-        if k=="Container" then
+        if banner then
+            row.ClipsDescendants=true
+        elseif k=="Container" then
             row.ClipsDescendants=true
             if o.Render then
                 local ok,release=pcall(o.Render,row)
@@ -387,6 +678,7 @@ return function(env,entry,tabApi,list,widgets)
         function control:Destroy()
             if not live() then return false end
             r.dead=true env.cancel()
+            if tabApi.Welcome==self then tabApi.Welcome=nil end
             if r.release then r.release() end
             ui.forget(r.command)
             if valued then
@@ -413,6 +705,9 @@ return function(env,entry,tabApi,list,widgets)
             env.stop(row) row:Destroy()
             if not entry.removing then layout() end
             return true
+        end
+        if banner then
+            Banner.mount(env,r,control,list,o,live,layout)
         end
         if not simple[k] then
             local cmd="control:"..entry.name.."/"..key
@@ -691,7 +986,7 @@ return function(api,ui,notify,play,delayTask)
         slider("Interface scale","monitor",75,125)
         tab:CreateSection("Motion")
         toggle("Reduce motion","focus","Skip the reveal and shorten transitions.")
-        toggle("Animate wave","activity","Move the Home artwork while it is visible.")
+        toggle("Animate wave","activity","Move visible banner artwork.")
         tab:CreateSection("Audio")
         toggle("Interface sounds","volume-2","Enable sound feedback.")
         slider("Volume","audio-lines")
@@ -1374,10 +1669,9 @@ function Argon:CreateWindow(options)
     local surface,body,nav,head=layers[1],layers[3],layers[4],layers[5]
     local menus,tips,modal,alerts,loading=layers[6],layers[7],layers[8],layers[9],layers[10]
     local side=box(surface,"Sidebar",0,56,184,426,"191e27")
-    local pane=box(surface,"Workspace",184,56,548,426,"161a22")
-    local hero=box(surface,"Welcome tint",184,56,548,148,"182744")
-    hero.Visible=false
-    make("UIGradient",hero,{Rotation=15,Color=ColorSequence.new(rgb("bccbe9"),white)})
+    local workspaceLayer=box(surface,"Workspace",184,56,548,426)
+    workspaceLayer.ClipsDescendants=true
+    local pane=box(workspaceLayer,"Main material",0,0,548,426,"161a22")
     head.Size=xy(732,56)
     head.BackgroundTransparency=0
     local function polish(object,strength)
@@ -1389,7 +1683,8 @@ function Argon:CreateWindow(options)
 
     local mode,tab,compact="opening",1,false
     ui.tints=setmetatable({},{__mode="k"})
-    ui.waves={}
+    ui.banners={}
+    ui.started=os.clock()
     local function themed(o,role,color)
         ui.tints[o]={role or "control",color or 4}
         if ui.paint then ui.paint(o,false) end
@@ -1401,9 +1696,9 @@ function Argon:CreateWindow(options)
     end
     function ui.accent() return rgb(ui.tokens.accent[state.Theme] or "3985ff") end
     function ui.paint(o,animated)
-        local role,col=table.unpack(ui.tints[o])
+        local role,col,accent=table.unpack(ui.tints[o])
         local colors=Config.themes[state.Theme]
-        local tint=if col=="accent" then ui.accent() elseif col=="hero" then rgb(colors[3]):Lerp(ui.accent(),.23)
+        local tint=if col=="accent" then ui.accent() elseif col=="hero" then rgb(colors[3]):Lerp(accent or ui.accent(),.23)
             elseif col=="label" then rgb(colors[2]):Lerp(ui.accent(),.38) else rgb(colors[col])
         local goal={BackgroundColor3=tint,BackgroundTransparency=ui.alpha(role)}
         if animated then tween(o,"tint",.19,goal) else
@@ -1426,41 +1721,37 @@ function Argon:CreateWindow(options)
             end
         end
     end
-    function ui.backdrop(session,slim,instant)
+    function ui.backdrop(slim,instant)
         local width=slim and 66 or 184
-        local offset=session and 148 or 0
-        local function set(o,goal)
-            if instant then
-                for k,v in pairs(goal) do o[k]=v end
-            else tween(o,"layout",ui.tokens.motion.sidebar,goal) end
-        end
-        hero.Visible=session
-        set(hero,{Position=xy(width,56),Size=xy(732-width,148)})
-        set(pane,{Position=xy(width,56+offset),Size=xy(732-width,426-offset)})
+        local goal={Position=xy(width,56),Size=xy(732-width,426)}
+        if instant then
+            cancelTween(workspaceLayer,"layout")
+            workspaceLayer.Position=goal.Position workspaceLayer.Size=goal.Size
+        else tween(workspaceLayer,"layout",ui.tokens.motion.sidebar,goal) end
     end
-    themed(side,"side",2) themed(head,"head",3) themed(pane,"main",1) themed(hero,"hero","hero")
+    themed(side,"side",2) themed(head,"head",3) themed(pane,"main",1)
+    pane.Size=UDim2.new(1,0,0,426)
     local popup,kind,drag,tip,hovered,anchor,capture
 
-    function ui.wave(entry,active)
-        if active==entry.moving then return end
-        entry.moving=active
-        if entry.motion then entry.motion:Cancel() entry.motion:Destroy() entry.motion=nil end
-        local wave=entry.wave
-        if not wave.Parent then return end
-        wave.Position=xy(0,0)
-        if active and cap.TweenService then
-            entry.motion=probe(function()
-                local tw=service("TweenService"):Create(wave,TweenInfo.new(5.8,Enum.EasingStyle.Sine,Enum.EasingDirection.InOut,-1,true),{Position=xy(-18,5)})
-                tw:Play()
-                return tw
-            end)
-        end
-    end
+    -- Partition the backdrop at visible banner edges. Only one translucent
+    -- surface covers each pixel, including behind the collapsed sidebar.
     function ui.sync()
-        for _,entry in ipairs(ui.waves) do
-            ui.wave(entry,alive and mode=="open" and stage.Visible and gui.Enabled and mask.Visible and entry.panel.Visible
-                and state["Animate wave"] and not state["Reduce motion"])
+        if ui.closed then return end
+        local y=0
+        local shown=alive and mode=="open" and stage.Visible and gui.Enabled and mask.Visible
+        for _,entry in ipairs(ui.tabs) do
+            if entry.banners then
+                for _,r in ipairs(entry.banners) do
+                    local active=entry.index==tab and not entry.hidden and not r.hidden and not r.dead
+                    y=r.place(active,shown,y)
+                end
+            end
         end
+        pane.Position=xy(0,y)
+        pane.Size=UDim2.new(1,0,0,426-y)
+    end
+    function ui.pauseBanners()
+        for r in pairs(ui.banners) do r.pause() end
     end
     listen(gui:GetPropertyChangedSignal("Enabled"),ui.sync)
     listen(stage:GetPropertyChangedSignal("Visible"),ui.sync)
@@ -1879,7 +2170,6 @@ function Argon:CreateWindow(options)
                 tween(panel,"tab",.21,{Position=xy(0,0),GroupTransparency=0})
             end
         end
-        ui.backdrop(ui.tabs[tab].session,compact,true)
         ui.sync()
         moveTab()
         local y=tabY(index)
@@ -1896,7 +2186,7 @@ function Argon:CreateWindow(options)
     local function layout(slim,instant)
 
         compact=slim
-        ui.backdrop(ui.tabs[tab] and ui.tabs[tab].session or false,slim,instant)
+        ui.backdrop(slim,instant)
         closeMenu()
         local width=slim and 42 or 160
         local offset=xy(slim and 125 or 184,56)
@@ -1930,39 +2220,6 @@ function Argon:CreateWindow(options)
     end
     body.Position=xy(184,56)
     body.Size=xy(548,426)
-    local portraits={}
-    local function welcome(panel,session)
-        local banner=box(panel,"Session summary",0,0,548,148)
-        local crop=box(banner,"Sweep",212,0,336,148)
-        crop.ClipsDescendants=true
-        local wave=icon(crop,"wave",0,0,390,147)
-        make("UIGradient",wave,{Transparency=NumberSequence.new({
-            NumberSequenceKeypoint.new(0,1),NumberSequenceKeypoint.new(.32,.68),
-            NumberSequenceKeypoint.new(.88,.08),NumberSequenceKeypoint.new(1,.28)})})
-        table.insert(ui.waves,{panel=panel,wave=wave})
-        local plate=box(banner,"Portrait",26,32,84,84,"1b3556",24,3,"CanvasGroup")
-        polish(plate,.68)
-        local image=box(plate,"Avatar",-15,-23,114,114,nil,nil,2,"ImageLabel")
-        image.ScaleType=Enum.ScaleType.Crop
-        local nextLetter=utf8.offset(player.DisplayName,2)
-        local initial=label(plate,player.DisplayName:sub(1,nextLetter and nextLetter-1 or -1),0,0,84,84,29,"deebff",bold,center)
-        local clock=label(banner,"",237,95,205,20,12,"b1c6e3")
-        clock.Name="Session duration"
-        local function syncPortrait()
-            local ready=image.Image~="" and image.IsLoaded
-            initial.Visible=not ready
-            -- Keep the image renderable while loading. Fully transparent images can stay unloaded.
-        end
-        image:GetPropertyChangedSignal("IsLoaded"):Connect(syncPortrait)
-        table.insert(portraits,{image=image,clock=clock,sync=syncPortrait})
-        portraits.refresh()
-        label(banner,"Welcome back",131,29,254,20,14,"d1e6ff",medium)
-        label(banner,session==true and player.DisplayName or session,130,49,362,38,ui.tokens.type.hero,"f5f9ff",bold)
-        local check=icon(banner,"check",130,98,14,14,"70edbd")
-        label(banner,"Connected",check.Visible and 149 or 130,95,76,20,12,"88e8c5",medium)
-        box(banner,"Separator",225,100,1,11,"405779")
-        label(panel,"Quick controls",26,162,300,26,16,nil,bold)
-    end
     ui.keys={["Toggle interface"]=true,["Palette key"]=true}
     local function valueControl(p,r,kindName,opts)
         local key=r[1]
@@ -2093,7 +2350,7 @@ function Argon:CreateWindow(options)
         if #order==0 then
             for i,part in ipairs(tabsUI) do part.btn.Visible=false panels[i].Visible=false end
             tab=0 selector.Visible=false rail.CanvasSize=xy(0,0)
-            ui.backdrop(false,compact,true) haltTab() ui.sync()
+            haltTab() ui.sync()
             return
         end
         selector.Visible=true
@@ -2120,7 +2377,7 @@ function Argon:CreateWindow(options)
         local index,name=#tabs+1,t.Name
         tabs[index]=name
         ui.tabs[index]={name=name,order=tonumber(t.Order) or index,hidden=t.Visible==false,
-            session=not not t.Session,icon=t.Icon or "house",y=0}
+            icon=t.Icon or "house",y=0}
         local entry=ui.tabs[index]
         entry.index=index
         local btn=button(rail,name,0,tabY(index),160,36,function() selectTab(entry.index) end,function() return entry.name end)
@@ -2130,23 +2387,35 @@ function Argon:CreateWindow(options)
         local panel=box(body,name,0,0,548,426,nil,nil,1,"CanvasGroup")
         panels[index]=panel
         widgets[index]={}
-        local heading=not t.Session and label(panel,name,26,19,225,28,20,nil,bold)
+        local heading
 
         btn.Size=xy(compact and 42 or 160,36) title.Visible=not compact
         panel.Visible=index==tab
         if t.Action then
             local w=t.Action=="Replay opening" and 132 or 100
-            local action=button(panel,t.Action,522-w,t.Session and 162 or 20,w,26,function() ui.invoke(entry.name,t.OnAction,api) end)
+            local action=button(panel,t.Action,522-w,20,w,26,function() ui.invoke(entry.name,t.OnAction,api) end)
             label(action,t.Action,24,0,w-24,26,12,"7fb6ff")
             icon(action,t.ActionIcon or "chevron-right",5,6,14,14,"7fb6ff")
         end
-        if t.Session then welcome(panel,t.Session) end
-        local start=t.Session and 198 or 61
+        local start=61
         local list=box(panel,"Rows",0,start,548,410-start,nil,nil,2,"ScrollingFrame")
         list.ScrollBarThickness=3 list.ScrollBarImageColor3=rgb("414a59")
         list.CanvasSize=xy(0,0)
         lists[index]=list
-        list:GetPropertyChangedSignal("CanvasPosition"):Connect(function() if anchor then closeMenu() end end)
+        function entry.header(firstIsBanner)
+            local show=not firstIsBanner or t.Action~=nil
+            if show and not heading then heading=label(panel,entry.name,26,19,225,28,20,nil,bold)
+            elseif not show and heading then heading:Destroy() heading=nil end
+            if start==(show and 61 or 0) then return end
+            start=show and 61 or 0
+            list.Position=xy(0,start)
+            list.Size=xy(548,410-start)
+        end
+        entry.header(t.Session)
+        list:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+            if anchor then closeMenu() end
+            if entry.banners and entry.index==tab then ui.sync() end
+        end)
         local tabApi={CommandId="tab:"..name}
         entry.handle=tabApi
         local function live() return alive and not entry.dead end
@@ -2189,12 +2458,6 @@ function Argon:CreateWindow(options)
             for _,r in ipairs(table.clone(entry.rows)) do r.handle:Destroy() end
             entry.dead=true
             ui.forget(self.CommandId)
-            for i=#ui.waves,1,-1 do
-                if ui.waves[i].panel==panel then ui.wave(ui.waves[i],false) table.remove(ui.waves,i) end
-            end
-            for i=#portraits,1,-1 do
-                if portraits[i].image:IsDescendantOf(panel) then table.remove(portraits,i) end
-            end
             local pos=entry.index
             stop(btn) stop(panel) btn:Destroy() panel:Destroy()
             for _,array in ipairs({tabs,tabsUI,panels,lists,widgets,ui.tabs}) do table.remove(array,pos) end
@@ -2207,7 +2470,13 @@ function Argon:CreateWindow(options)
         end
         Components({ui=ui,box=box,label=label,button=button,icon=icon,defs=defs,bindings=bindings,
             callbacks=callbacks,scale=scale,render=valueControl,tip=ui.tip,focus=selectTab,
+            make=make,font=Config.font,polish=polish,player=player,backdrop=workspaceLayer,themed=themed,
+            context=if cap.Studio then "Studio" elseif options.PrivateServer then "Private server" else "In game",
+            tweenService=cap.TweenService and service("TweenService"),
             change=change,play=play,stop=stop,cancel=ui.cancel},entry,tabApi,list,widgets[index])
+        if t.Session then
+            tabApi.Welcome=tabApi:CreateWelcome({DisplayName=t.Session})
+        end
         while ui.commands[tabApi.CommandId] do ui.serial+=1 tabApi.CommandId="tab:"..name.."#"..ui.serial end
         ui.add(tabApi.CommandId,name,"Tab",entry.icon,function() tabApi:Select() end,
             function() return live() and not entry.hidden end)
@@ -2217,6 +2486,10 @@ function Argon:CreateWindow(options)
         return tabApi
     end
 
+    function api:GetHomeTab()
+        if alive then return self.Home end
+        return nil
+    end
     function api:CreateHomeTab(cfg)
         local t=table.clone(cfg or {})
         t.Name=t.Name or "Home" t.Icon=t.Icon or "house" t.Session=true
@@ -2263,20 +2536,6 @@ function Argon:CreateWindow(options)
     label(profile,player.DisplayName,46,7,90,17,13,nil,bold)
     label(profile,"@"..player.Name,46,27,90,15,11,"a2adbf")
     icon(profile,"chevrons-up-down",139,16,15,15,"a2adbf")
-    portraits.start=os.clock()
-    function portraits.refresh()
-        local seconds=math.floor(os.clock()-portraits.start)
-        local context=if cap.Studio then "Studio" elseif options.PrivateServer then "Private server" else "In game"
-        for _,entry in ipairs(portraits) do
-            entry.clock.Text=string.format("%s  ·  %02d:%02d:%02d",context,math.floor(seconds/3600),math.floor(seconds/60)%60,seconds%60)
-            if entry.image.Image~=avatar.Image then entry.image.Image=avatar.Image end
-            entry.sync()
-        end
-        if not portraits.timer and #portraits>0 then
-            portraits.timer=true
-            delayTask(1,function() portraits.timer=nil portraits.refresh() end)
-        end
-    end
     local avatarTask=task.defer(function()
         if not disabled.Avatar then
         for attempt=1,5 do
@@ -2285,7 +2544,11 @@ function Argon:CreateWindow(options)
                 return Players:GetUserThumbnailAsync(player.UserId,Enum.ThumbnailType.HeadShot,Enum.ThumbnailSize.Size150x150)
             end)
             if not alive then return end
-            if ok and ready and type(url)=="string" and url~="" then avatar.Image=url cap.Avatar=true portraits.refresh() return end
+            if ok and ready and type(url)=="string" and url~="" then
+                avatar.Image=url cap.Avatar=true ui.avatar=url
+                for r in pairs(ui.banners) do r.refreshAvatar() end
+                return
+            end
             task.wait(attempt*.6)
         end
         end
@@ -2611,7 +2874,6 @@ function Argon:CreateWindow(options)
             part.btn.Position=xy(0,tabY(i)) part.btn.Visible=not ui.tabs[i].hidden
             panels[i].Position=xy(0,0) panels[i].GroupTransparency=0
             for _,row in pairs(widgets[i]) do
-                row.Position=xy(26,row.Position.Y.Offset)
                 row.BackgroundTransparency=1
             end
         end
@@ -2627,7 +2889,7 @@ function Argon:CreateWindow(options)
         local opening=target=="open"
         if target~="closed" and not opening and mode~="opening" and goal==nextGoal then return end
         if track.link then haltTab() end
-        for _,entry in ipairs(ui.waves) do ui.wave(entry,false) end
+        ui.pauseBanners()
         epoch+=1 gesture=nil drag=nil closeMenu()
         search:ReleaseFocus() search.Text=""
         mask.Interactable=false
@@ -2807,7 +3069,7 @@ function Argon:CreateWindow(options)
         if track.link then track.link:Disconnect() track.link=nil end
         finishReveal(true)
         if coroutine.status(avatarTask)=="suspended" then task.cancel(avatarTask) end
-        for _,entry in ipairs(ui.waves) do ui.wave(entry,false) end
+        ui.pauseBanners()
         mode="destroyed"
         alive=false ui.closed=true epoch+=1
         for _,item in ipairs(ui.tabs) do
@@ -2821,7 +3083,7 @@ function Argon:CreateWindow(options)
         stop() releaseAudio() signal:Destroy()
         ui.save(win,dockPos,ui.pins,api:ExportConfig())
         table.clear(ui.commands) table.clear(callbacks) table.clear(bindings) table.clear(ui.records)
-        table.clear(ui.notices) table.clear(ui.waves) table.clear(links)
+        table.clear(ui.notices) table.clear(ui.banners) table.clear(links)
         if sheet then sheet:Destroy() end
     end
     function api:Destroy()
